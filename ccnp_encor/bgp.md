@@ -31,6 +31,7 @@
 - [BGP Next Hop Self](#bgp-next-hop-self)
   - [What it is](#what-it-is)
   - [The Problem It Solves](#the-problem-it-solves)
+  - [Important Detail on `next-hop-self` with Route Reflectors](#important-detail-on-next-hop-self-with-route-reflectors)
 - [Outbound Route Map](#outbound-route-map)
 - [iBGP vs eBGP](#ibgp-vs-ebgp)
 - [Why we need iBGP](#why-we-need-ibgp)
@@ -209,6 +210,14 @@ Neighbor        V    AS MsgRcvd MsgSent   TblVer  InQ OutQ Up/State/PfxRcd
 
 - Routes learned from one iBGP peer are never advertised to another iBGP peer
 
+  - Imagine three routers — **R1, R2, and R3** —all inside AS 65001, with **iBGP sessions** between **R1 ↔ R2** and **R2 ↔ R3**, but no direct iBGP session between R1 and R3
+
+  - R1 learns `203.0.113.0/24` over `eBGP` from an external ISP. Because it came from `eBGP` (not iBGP), split horizon does not block R1 from advertising it to R2
+
+  - R2 receives `203.0.113.0/24` over `iBGP` from R1
+
+  - R2 does NOT advertise `203.0.113.0/24` to R3, because R2 learned that route from an `iBGP` neighbor (R1) and R3 is also an `iBGP` neighbor
+
 
 # BGP Basic Config
 
@@ -236,24 +245,31 @@ R2(config)# do show ip route
 
 ```bash
 Router# show ip bgp
-BGP table version is 22, local router ID is 10.1.1.1
-Status codes: s suppressed, d damped, h history, * valid, > best, i - internal, 
-              r RIB-failure, S Stale, m multipath, b backup-path, x best-external
+BGP table version is 14, local router ID is 192.0.2.1
+Status codes: s suppressed, d damped, h history, * valid, > best, i - internal,
+              r RIB-failure, S Stale, m multipath, b backup-path, f RT-Filter,
+              x best-external, a additional-path, c RIB compressed,
+              t secondary path, L long-lived stale
 Origin codes: i - IGP, e - EGP, ? - incomplete
+RPKI validation codes: V valid, I invalid, N not found
 
-   Network          Next Hop            Metric LocPrf Weight Path
-*> 10.1.1.1/32      0.0.0.0                  0         32768 i
-* i10.2.2.2/32      172.16.1.2               0   100     0 i
-*>i10.9.9.9/32      192.168.3.2              0   100     0 10 10 i
-*>  172.16.1.0/24   0.0.0.0                  0         32768 i
-* i                 172.16.1.2               0   100     0 i
-*>  192.168.1.0     0.0.0.0                  0         32768 i
-* i192.168.3.0      172.16.1.2               0   100     0 i
+     Network          Next Hop            Metric LocPrf Weight Path
+ *>  10.10.0.0/16     198.51.100.2             0             0 65002 65010 i
+ * i                  192.0.2.2                0    100      0 65002 65010 i
+ *>i 172.16.4.0/24    192.0.2.3                0    150      0 65003 ?
+ *   172.16.4.0/24    198.51.100.6                           0 65004 65003 i
+ r>  192.168.10.0/24  198.51.100.2             0             0 65005 i
 ```
 
-- The route with the next hop as `0.0.0.0` mean it is directly connected
+- `*` (valid): The router can reach the Next Hop address, so the route is usable. If `*` is missing, the next hop is unreachable
 
-- `>` means a preferred path
+- `>` (best): The winning path selected by the BGP best-path algorithm for that prefix. Only `>` paths are candidates to be installed in the routing table
+
+- `i` (internal, status code): Learned via `iBGP` from another router inside the same AS. No `i` in this column means it came from eBGP
+
+- `r` (RIB-failure): The BGP path was chosen as best, but the router could not install it into the main IP routing table (for example, a route with a lower administrative distance already exists)
+
+- Origin codes (`i`, `e`, `?`): Appear at the end of the Path column — `i` means originated via an IGP, `e` means EGP (legacy), and `?` means redistributed from another routing protocol or static route
 
 ## 8 Path Attributes
 
@@ -325,6 +341,8 @@ Origin codes: i - IGP, e - EGP, ? - incomplete
 
 - A parameter **set and advertised by routers in one AS** to influence the BGP path selection decisions of **routers in another AS**
 
+- It is the `Metric` column
+
 - A lower MED is preferred
 
 ## Paths
@@ -393,6 +411,12 @@ Origin codes: i - IGP, e - EGP, ? - incomplete
     neighbor 192.168.1.2 remote-as 65001
     neighbor 192.168.1.2 next-hop-self
   ```
+
+## Important Detail on `next-hop-self` with Route Reflectors
+
+- By default on Cisco IOS, a Route Reflector does not change the Next Hop when reflecting an iBGP route — even if `next-hop-self` is configured on the RR
+
+- We need to use IGP like `OSPF` as the solution
 
 
 # Outbound Route Map
